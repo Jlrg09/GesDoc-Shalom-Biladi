@@ -1,0 +1,11 @@
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^api(?:/.*)?$ api-proxy.php [QSA,L]
+    RewriteRule ^(?:vendor/|config\.php|config\.example\.php|oidc\.php|composer\.(?:json|lock))$ - [F,L,NC]
+</IfModule>
+
+<FilesMatch "^(?:\.env(?:\..*)?|config(?:\.example)?\.php|oidc\.php|composer\.(?:json|lock)|.*\.ini|.*\.log)$">
+    Require all denied
+</FilesMatch>

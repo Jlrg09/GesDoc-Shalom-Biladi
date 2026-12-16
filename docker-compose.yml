@@ -1,0 +1,118 @@
+services:
+  db:
+    build: ./infra/postgres
+    image: gesdoc-postgres:16-alpine
+    environment:
+      POSTGRES_DB: gesdoc
+      POSTGRES_USER: gesdoc
+      POSTGRES_PASSWORD: gesdoc-local
+    volumes:
+      - gesdoc-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gesdoc -d gesdoc"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    build: ./infra/redis
+    image: gesdoc-redis:7-alpine
+    volumes:
+      - gesdoc-redis:/data
+
+  clamav:
+    build: ./clamav
+    image: gesdoc-clamav:1.5
+    restart: unless-stopped
+    expose:
+      - "3310"
+
+  backend:
+    build: ./backend
+    command: sh -c "python manage.py migrate && python manage.py runserver 0.0.0.0:8000"
+    env_file:
+      - ./backend/.env
+    environment:
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend,.ngrok-free.app,.ngrok-free.dev
+      DATABASE_URL: postgres://gesdoc:gesdoc-local@db:5432/gesdoc
+      FRONTEND_ORIGINS: http://localhost:8081,https://gestion.shalombiladi.com
+      CSRF_TRUSTED_ORIGINS: http://localhost:8081,https://gestion.shalombiladi.com
+      REDIS_URL: redis://redis:6379/0
+      CACHE_URL: redis://redis:6379/1
+      TRANSLATION_PROVIDER_URL: ${TRANSLATION_PROVIDER_URL:-http://host.docker.internal:11434/api/chat}
+      CLAMAV_HOST: clamav
+      CLAMAV_PORT: 3310
+      CLAMAV_TIMEOUT_SECONDS: 120
+      MAX_FILE_UPLOAD_SIZE_MB: 20
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./backend:/app
+      - gesdoc-media:/app/media
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      clamav:
+        condition: service_started
+
+  worker:
+    build: ./backend
+    command: celery -A config worker --loglevel=info
+    env_file:
+      - ./backend/.env
+    environment:
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend,.ngrok-free.app,.ngrok-free.dev
+      DATABASE_URL: postgres://gesdoc:gesdoc-local@db:5432/gesdoc
+      FRONTEND_ORIGINS: http://localhost:8081,https://gestion.shalombiladi.com
+      CSRF_TRUSTED_ORIGINS: http://localhost:8081,https://gestion.shalombiladi.com
+      REDIS_URL: redis://redis:6379/0
+      CACHE_URL: redis://redis:6379/1
+      TRANSLATION_PROVIDER_URL: ${TRANSLATION_PROVIDER_URL:-http://host.docker.internal:11434/api/chat}
+    volumes:
+      - ./backend:/app
+      - gesdoc-media:/app/media
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  beat:
+    build: ./backend
+    command: celery -A config beat --loglevel=info
+    env_file:
+      - ./backend/.env
+    environment:
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend,.ngrok-free.app,.ngrok-free.dev
+      DATABASE_URL: postgres://gesdoc:gesdoc-local@db:5432/gesdoc
+      FRONTEND_ORIGINS: http://localhost:8081,https://gestion.shalombiladi.com
+      CSRF_TRUSTED_ORIGINS: http://localhost:8081,https://gestion.shalombiladi.com
+      REDIS_URL: redis://redis:6379/0
+      CACHE_URL: redis://redis:6379/1
+      TRANSLATION_PROVIDER_URL: ${TRANSLATION_PROVIDER_URL:-http://host.docker.internal:11434/api/chat}
+    volumes:
+      - ./backend:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  frontend:
+    build: ./frontend
+    environment:
+      GESDOC_API_BASE: /api
+      GESDOC_API_ORIGIN: http://backend:8000
+      GESDOC_AUTH_URL: ${GESDOC_AUTH_URL:-https://auth.shalombiladi.com}
+      GESDOC_APP_URL: ${GESDOC_APP_URL:-http://localhost:8081}
+    ports:
+      - "8081:80"
+    depends_on:
+      - backend
+
+volumes:
+  gesdoc-postgres:
+  gesdoc-redis:
+  gesdoc-media:
