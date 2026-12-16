@@ -1,184 +1,488 @@
-# GesDoc · Shalom Constructor S.A.S. / Shalom Biladi
+# GesDoc · Shalom Biladi
 
-Portal de gestión documental y dotación con API Django/DRF, PostgreSQL y frontend PHP 8.2+.
+**GesDoc** es la plataforma interna de **Shalom Constructor S.A.S.** para centralizar la gestión documental, contractual y humana de colaboradores, empresas y obras.
 
-## Estructura
+Incluye un backend REST desarrollado con Django REST Framework, un portal responsive construido con PHP y JavaScript, autenticación mediante OpenID Connect, almacenamiento protegido de archivos y automatizaciones ejecutadas con Celery.
+
+## Vista general
+
+GesDoc permite administrar el ciclo operativo de las personas vinculadas a la organización desde una interfaz unificada:
+
+- Expedientes completos de empleados y sus datos de contacto.
+- Empresas, obras y asignaciones laborales.
+- Contratos, vencimientos y seguimiento documental.
+- Documentos personales y documentos corporativos.
+- Planillas y afiliaciones de seguridad social.
+- Entregas de dotación, tallas y solicitudes de colaboradores.
+- Alertas privadas por usuario y notificaciones por correo electrónico.
+- Administración de cuentas vinculadas a identidad SSO.
+- Auditoría de operaciones sensibles.
+- Integración con el catálogo comercial de Shalom Biladi.
+
+## Arquitectura
 
 ```text
-backend/
-  config/                 Ajustes, rutas, WSGI y conexión con PostgreSQL/SSO
-  auth_usuarios/          Identidad SSO, roles, permisos, CSRF y auditoría
-  empresas/               Empresas y obras
-  empleados/              Expediente y perfil del empleado
-  contratos/               Contratos y vencimientos
-  documentos/              Documentos personales y archivo corporativo
-  seguridad_social/        Planillas mensuales
-  dotacion/                Entregas EPP, tallas y solicitudes
-frontend/
-  index.php                Shell PHP (no contiene formulario de autenticación)
-  assets/css/app.css       Interfaz adaptable, colores de marca
-  assets/js/app.js         Enrutamiento por rol, API y vistas
-docker-compose.yml         Entorno local con PostgreSQL, Redis, API y PHP
+                         ┌──────────────────────────────┐
+                         │  Auth Shalom Biladi (OIDC)   │
+                         │  Authorization Code + PKCE   │
+                         └──────────────┬───────────────┘
+                                        │
+┌──────────────┐    HTTPS/Session    ┌───▼──────────────────┐
+│ Navegador    │ ◄─────────────────► │ PHP 8.2 + Apache     │
+│ GesDoc UI    │                     │ Proxy/API + sesión   │
+└──────────────┘                     └──────────┬───────────┘
+                                                │ Bearer token
+                                        ┌───────▼──────────────┐
+                                        │ Django REST API      │
+                                        │ PostgreSQL / Redis   │
+                                        │ Celery Worker/Beat   │
+                                        │ ClamAV               │
+                                        └──────────────────────┘
 ```
 
-## API y restricciones por rol
+| Capa | Tecnología |
+| --- | --- |
+| Frontend | PHP 8.2, JavaScript, CSS, Apache, OpenID Connect PHP |
+| API | Python 3.12, Django 5, Django REST Framework |
+| Datos | PostgreSQL 16 |
+| Caché y tareas | Redis 7, Celery, Celery Beat |
+| Seguridad de archivos | ClamAV |
+| Contenedores | Docker Compose |
 
-- `GET /api/me/`: identidad, rol efectivo y ficha vinculada.
-- `GET /api/dashboard/`: alertas de contratos, documentos y dotación en 30, 15 y 7 días; búsqueda global disponible para ADMIN/RRHH.
-- `/api/notificaciones/`: bandeja privada por usuario, contador de no leídas y acciones para marcar una o todas como leídas.
-- Recursos: `/api/usuarios/`, `/api/empresas/`, `/api/empleados/`, `/api/contratos/`, `/api/documentos-empleado/`, `/api/documentos-empresa/`, `/api/planillas/`, `/api/dotacion/entregas/`, `/api/dotacion/solicitudes/`, `/api/actividad/`.
-- Integración del sitio Shalom Biladi: `/api/comercial/jobs/`, `/api/comercial/projects/`, `/api/comercial/quotes/`, `/api/comercial/applications/` y `/api/comercial/audit/`. Django llama a `api.php` con Bearer token; el navegador nunca recibe `API_TOKEN` y no hay conexión MySQL directa. Las rutas `/api/comercial/local/jobs/` y `/api/comercial/local/projects/` son el catálogo local heredado de GesDoc.
-- Archivos privados: acción `/archivo/` en contratos, documentos personales y corporativos, planillas y CV. En GesDoc, **Ver** abre PDF e imágenes en un visualizador integrado; los formatos no compatibles ofrecen la descarga. El botón **Descargar** se conserva siempre. Los binarios no deben publicarse desde el servidor web/Cloudflare como una ruta estática.
-- Los archivos nuevos aceptan PDF, JPG/JPEG, PNG, DOCX y XLSX de hasta 20 MB. Se valida su firma/contenido y ClamAV los escanea antes de guardarlos; si el antivirus no está disponible o no puede completar el análisis, la carga se rechaza. Los nombres se guardan como `tipo_nombre_fecha_id.ext`; los archivos existentes no se renombran.
-- Los endpoints de archivo requieren sesión y permisos del recurso, descargan como adjunto y envían `Cache-Control: private, no-store` y `X-Content-Type-Options: nosniff`. ClamAV solo está expuesto dentro de la red privada de Docker.
-- ADMIN y RRHH pueden operar datos de equipo; el colaborador queda filtrado por `user.empleado_id`, puede consultar solo su expediente y crear solicitudes de dotación. La API vuelve a validar los permisos aunque se invoquen rutas manualmente.
-- **Personas y dotación** muestra empleados en tarjetas o lista, con filtros y agrupación por obra/empresa, cargo y rol GesDoc. Cada persona abre un expediente con navegación para su ficha, documentos personales, contratos, seguridad social/afiliaciones y dotación. Las tallas se guardan en la ficha del empleado y se usan como referencia para la próxima entrega.
-- El botón de campana muestra notificaciones privadas para todos los roles. ADMIN/RRHH reciben los vencimientos del equipo; COLABORADOR solo los de sus propios documentos, contrato y dotación. Las solicitudes nuevas avisan a ADMIN/RRHH y su aprobación o rechazo al colaborador.
-- Los avisos de vencimiento se generan a 30, 15 y 7 días y el día del vencimiento, sin duplicar cada umbral. Incluyen contratos, documentos personales (también soportes de seguridad social/ARL), documentos corporativos y dotaciones activas. La vigencia inicial de una entrega de dotación es 120 días, editable al registrar cada artículo; es una sugerencia operativa, no una vida útil normativa del EPP.
-- El correo usa SMTP, configurado solo en `backend/.env` con `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS` o `EMAIL_USE_SSL`, `DEFAULT_FROM_EMAIL` y `NOTIFICATION_APP_URL`. No guardes credenciales SMTP en el frontend ni las compartas en el chat. Las notificaciones de GesDoc siguen visibles en la campana si falta la configuración SMTP; los correos pendientes se intentan nuevamente al configurar el servicio. Celery Beat activa el envío cada cinco minutos solo cuando existe `EMAIL_HOST` y `DEFAULT_FROM_EMAIL`.
-- La opción **Cuentas / correos** y el CRUD `/api/usuarios/` están reservados a ADMIN. Las cuentas GesDoc se vinculan al `sub` estable de OIDC; el correo no sustituye al identificador SSO. El alta crea cuentas sin contraseña local, permite asignar rol/empleado, activar o desactivar el acceso y eliminar cuentas. La API impide que un administrador se elimine o desactive a sí mismo o deje el sistema sin un administrador activo.
-- Para crear/editar recursos de forma manual, usar la API REST con credenciales SSO; el frontend incluye formularios para altas de empleados, empresas, documentos, planillas, contratos y entregas de dotación.
+## Funcionalidades principales
 
-Las rutas comerciales requieren un usuario GesDoc ADMIN o RRHH. Configura en `backend/.env`:
+### Administración de personas
 
-```dotenv
-API_BASE_URL=https://tu-dominio-real.com/api.php
-API_TOKEN=token-privado-del-servidor
+- Gestión de empleados con empresa asignada, cargo, estado y datos de contacto.
+- Registro de tallas de camisa y pantalón.
+- Expediente central con navegación por ficha, documentos, contratos, seguridad social y dotación.
+- Agrupación y filtros por empresa, obra, cargo y estado.
+
+### Contratos y documentos
+
+- Registro de contratos y fechas de vencimiento.
+- Gestión de documentos personales y corporativos.
+- Alertas preventivas configuradas a 30, 15, 7 y 0 días.
+- Visualización integrada de PDF e imágenes.
+- Descarga controlada de archivos privados.
+- Validación de firmas y extensiones; máximo de 20 MB por archivo.
+- Análisis antivirus obligatorio antes de almacenar un archivo.
+
+### Dotación y seguridad laboral
+
+- Entrega de elementos de protección personal.
+- Vigencia configurable por artículo.
+- Solicitudes creadas por colaboradores y aprobadas o rechazadas por administración.
+- Tallas visibles en el expediente del empleado como referencia para nuevas entregas.
+- Indicadores de vencimientos y entregas vigentes.
+
+### Roles y permisos
+
+| Rol | Alcance |
+| --- | --- |
+| `ADMIN` | Administración completa, usuarios, roles, empresas, empleados, expedientes y recursos corporativos |
+| `RRHH` | Operación del equipo y recursos asignados; consulta y administración según cada módulo |
+| `COLABORADOR` | Acceso a su expediente, documentos propios, contratos propios y solicitudes de dotación |
+
+Las autorizaciones se aplican tanto en el frontend como en la API. Django valida nuevamente los permisos en cada operación y restringe los recursos de cada colaborador mediante su empleado vinculado.
+
+### Notificaciones y comunicaciones
+
+- Campana privada con contador de mensajes no leídos.
+- Alertas de contratos, documentos personales, documentos corporativos, afiliaciones y dotación.
+- Avisos separados por rol y usuario.
+- Cola de correos para SMTP con reintentos desde Celery Beat.
+- Registro de actividad para creación, actualización y eliminación de recursos.
+
+## Integraciones
+
+### OpenID Connect
+
+GesDoc utiliza **Authorization Code + PKCE S256** contra el proveedor OIDC de Shalom Biladi.
+
+La capa PHP conserva una sesión local protegida y entrega el access token al API proxy como Bearer. Django verifica el token con el endpoint `OIDC_USERINFO_URL` y vincula la cuenta mediante el identificador estable `sub`, no por correo electrónico.
+
+La configuración del proveedor debe anunciar:
+
+- Issuer y endpoints OIDC válidos.
+- Authorization Code.
+- `client_secret_basic`.
+- PKCE `S256`.
+- Firma de ID Token con `RS256`.
+- JWKS accesible con claves RSA de firma.
+
+El callback registrado en el proveedor debe coincidir exactamente con:
+
+```text
+https://gestion.shalombiladi.com/oidc-callback.php
 ```
 
-La plantilla `backend/.env.example` contiene valores de referencia; reemplaza el host por el dominio real antes de usar la integración. `SHALOM_BILADI_API_BASE_URL` y `SHALOM_BILADI_API_TOKEN` siguen aceptándose como nombres alternativos para instalaciones existentes. No pongas el token en el frontend ni lo registres en logs. Los listados usan `limit`, `offset` y `total`; las pantallas permiten filtrar vacantes por área, proyectos por categoría/estado y auditoría por entidad. En los formularios se ingresa el texto en español y Django completa inglés, portugués y francés (`en`, `pt`, `fr`) mediante el traductor local configurado; si no está disponible, la operación devuelve un error y no publica contenido incompleto. El tipo de contrato se elige de una lista traducida. Cerrar vacantes y archivar proyectos conserva los registros en Shalom Biladi. Los CV se obtienen mediante `/api/comercial/applications/{id}/cv/` y se envían como PDF privado, sin almacenarlos en GesDoc.
+No se utiliza el formulario de login local.
 
-### Integración OIDC
+### Shalom Biladi comercial
 
-GesDoc usa **OpenID Connect Authorization Code + PKCE S256** mediante `jumbojett/openid-connect-php`. No hay formulario de login local: `/login.php` solo redirige al portal `auth.shalombiladi.com`; `/oidc-callback.php` valida `state`, `iss`, firma RS256, `aud`, `exp`, `iat`, `nonce` y que `sub` coincida con UserInfo.
+La plataforma puede consultar y gestionar recursos comerciales a través de la API de Shalom Biladi:
 
-El discovery esperado es `https://auth.shalombiladi.com/.well-known/openid-configuration`; debe anunciar los endpoints indicados por Auth y `code_challenge_methods_supported` con `S256`. Para un cliente confidencial, el intercambio usa `client_secret_basic`. El `client_secret` vive únicamente en `frontend/config.php` en Hostinger, nunca en JavaScript, Git ni este backend Django.
+- Vacantes y procesos de selección.
+- Proyectos.
+- Cotizaciones.
+- Postulaciones y currículums.
+- Auditoría comercial.
 
-**Verificación de Auth (30 de noviembre de 2026):** el discovery estándar responde HTTP 200 y anuncia el issuer, endpoints, Authorization Code, `client_secret_basic`, PKCE `S256` y firma `RS256` esperados. JWKS responde HTTP 503; por ello aún no se puede validar la clave ni completar de forma segura un login real. No cambies la URL estándar ni desactives validaciones. El administrador de Auth debe configurar `OIDC_PRIVATE_KEY_PATH` y `OIDC_KEY_ID` en el entorno del servidor, asegurarse de que la clave RSA privada exista fuera del directorio público y sea legible por PHP, y volver a probar `/oauth/jwks.php` hasta obtener HTTP 200 con una clave pública RSA de firma.
+Las rutas comerciales están protegidas y requieren usuario GesDoc `ADMIN` o `RRHH`. Las credenciales privadas se conservan únicamente en `backend/.env`; el navegador no recibe el token de integración.
 
-Después del login, PHP mantiene el access token opaco en una sesión local `HttpOnly`, `Secure` y `SameSite=Lax`. El proxy PHP envía ese token como Bearer a Django; Django verifica el token llamando `OIDC_USERINFO_URL` y mapea el `sub` al usuario GesDoc aprovisionado. El token dura 10 minutos; no hay refresh token y un `401` inicia otra vez el flujo OIDC. El cierre de sesión de GesDoc elimina la sesión local; Auth no ofrece cierre RP-initiated/back-channel.
+### Inteligencia de traducción
 
-El proxy `/api/...` mantiene las peticiones del navegador en el mismo origen `gestion.shalombiladi.com`, reenvía solo el access token de la sesión PHP y valida `Origin` más un token CSRF vinculado a esa sesión para mutaciones. El navegador no envía credenciales a ngrok.
+Los formularios comerciales aceptan texto principal en español y pueden generar equivalentes en inglés, portugués y francés mediante un proveedor local compatible con Ollama.
 
-## Prueba desde Hostinger con el backend de este PC
+Una operación no publica contenido incompleto si el servicio de traducción no está disponible.
 
-### 1. Levantar la API en este PC
+## Estructura del repositorio
 
-Docker Desktop está instalado. Desde la raíz del workspace, crea el `.env` local con secreto aleatorio y desactiva el modo debug antes de abrir el túnel:
+```text
+.
+├── backend/
+│   ├── config/                    Django settings, routing y Celery
+│   ├── auth_usuarios/             OIDC, roles, permisos, alertas y auditoría
+│   ├── empresas/                  Empresas y obras
+│   ├── empleados/                Fichas y datos laborales
+│   ├── contratos/                Contratos y vencimientos
+│   ├── documentos/               Documentos personales y corporativos
+│   ├── seguridad_social/         Planillas y afiliaciones
+│   ├── dotacion/                 Entregas y solicitudes
+│   ├── integraciones_comerciales/ API comercial y traducción
+│   ├── .env.example
+│   └── requirements.txt
+├── frontend/
+│   ├── assets/css/
+│   ├── assets/js/
+│   ├── index.php
+│   ├── login.php
+│   ├── oidc-callback.php
+│   ├── api-proxy.php
+│   └── vendor/
+├── clamav/
+├── infra/
+│   ├── postgres/
+│   └── redis/
+└── docker-compose.yml
+```
+
+## Requisitos
+
+### Desarrollo local
+
+- Docker Desktop
+- 4 GB de memoria recomendados para Docker
+- PHP 8.2 o superior
+- Composer
+- Python 3.12, si se ejecuta sin contenedores
+- PostgreSQL, si se ejecuta sin Docker
+
+### Producción
+
+- PHP 8.2+, cURL y `mod_rewrite`
+- HTTPS en el frontend
+- PostgreSQL
+- Redis
+- ClamAV
+- Proveedor OIDC configurado
+- Certificado TLS válido
+
+## Ejecución con Docker
+
+1. Crear el archivo de entorno local:
 
 ```powershell
-if (-not (Test-Path backend\.env)) { Copy-Item backend\.env.example backend\.env }
-$secret = python -c "import secrets; print(secrets.token_urlsafe(48))"
-$envLines = Get-Content backend\.env
-$envLines = $envLines -replace '^DJANGO_SECRET_KEY=.*$', "DJANGO_SECRET_KEY=$secret"
-$envLines = $envLines -replace '^DJANGO_DEBUG=.*$', 'DJANGO_DEBUG=false'
-[System.IO.File]::WriteAllLines((Resolve-Path backend\.env), $envLines, (New-Object System.Text.UTF8Encoding($false)))
-Remove-Variable secret
+Copy-Item backend\.env.example backend\.env
+```
+
+2. Generar una clave Django y reemplazar `DJANGO_SECRET_KEY` en `backend/.env`:
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+3. Configurar `.env` para el entorno local:
+
+```dotenv
+DJANGO_DEBUG=false
+DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,backend
+FRONTEND_ORIGINS=http://localhost:8081
+CSRF_TRUSTED_ORIGINS=http://localhost:8081
+OIDC_USERINFO_URL=https://auth.shalombiladi.com/oauth/userinfo.php
+```
+
+4. Construir e iniciar los servicios:
+
+```powershell
 docker compose up --build -d
 docker compose ps
 ```
 
-La API solo se publica en `127.0.0.1:8000`; PostgreSQL y Redis permanecen dentro de Docker. Compose admite los dominios de túnel gratuitos `.ngrok-free.app` y `.ngrok-free.dev` en `DJANGO_ALLOWED_HOSTS`. Comprueba:
+Servicios disponibles:
+
+| Servicio | Dirección |
+| --- | --- |
+| Portal PHP | `http://localhost:8081` |
+| API Django | `http://127.0.0.1:8000` |
+| PostgreSQL | Red interna de Docker |
+| Redis | Red interna de Docker |
+| ClamAV | Red interna de Docker |
+
+Comprobar la API:
 
 ```powershell
-Invoke-WebRequest http://localhost:8000/api/csrf/ -UseBasicParsing
+Invoke-WebRequest http://127.0.0.1:8000/api/csrf/ -UseBasicParsing
 Invoke-WebRequest http://localhost:8081/ -UseBasicParsing
 ```
 
-### 2. Crear el cliente OIDC en Auth
-
-Registra GesDoc como cliente confidencial con:
-
-- Origen permitido: `https://gestion.shalombiladi.com`
-- Callback exacto: `https://gestion.shalombiladi.com/oidc-callback.php`
-- Flujo Authorization Code, `client_secret_basic` y PKCE `S256`
-- Scopes: `openid profile email`
-
-Guarda localmente el `client_id` y `client_secret` emitidos. No los compartas en el chat.
-
-El cliente aún requiere registro en la base de Auth. La base local de Auth no está configurada en este entorno y no se dispone de conexión administrativa al servidor, así que todavía no se han generado ni guardado credenciales de GesDoc. No copies valores ficticios al `config.php`.
-
-### 3. Abrir el túnel ngrok
-
-ngrok está instalado en este PC. Guarda el authtoken de la cuenta en el perfil local de ngrok (no en el repositorio ni en Hostinger):
+Detener el entorno:
 
 ```powershell
-ngrok config add-authtoken TU_TOKEN_DE_NGROK
-ngrok http 8000
+docker compose down
 ```
 
-Copia la URL HTTPS de ngrok, por ejemplo `https://ejemplo.ngrok-free.app`. El hostname puede cambiar al reiniciar el túnel; si cambia, actualiza `api_origin` en `config.php` en Hostinger. Ngrok requiere que el proceso siga activo en este PC.
+El volumen `gesdoc-postgres` conserva la base de datos al detener los contenedores.
 
-### 4. Subir el frontend a Hostinger
+## Ejecución sin Docker
 
-Sube el contenido de `frontend/` al document root de `gestion.shalombiladi.com` (normalmente `public_html/`), incluidos `.htaccess`, `api-proxy.php`, `oidc.php`, los endpoints PHP, `assets/` y `vendor/`. No subas `config.example.php` como configuración final ni ningún `.env`. Si no subes `vendor/`, ejecuta `composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader` en el directorio del sitio por SSH/Terminal de Hostinger.
+```powershell
+cd backend
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
+python manage.py migrate
+python manage.py runserver 127.0.0.1:8000
+```
 
-Copia `config.example.php` como `config.php` en Hostinger y configura allí el secreto privado:
+En otra terminal, instalar dependencias PHP y servir el portal:
+
+```powershell
+cd frontend
+composer install --no-dev --prefer-dist --optimize-autoloader
+$env:GESDOC_API_ORIGIN = 'http://127.0.0.1:8000'
+php -S localhost:8081 -t . router.php
+```
+
+Para las cargas de archivos sin Docker debe existir un daemon ClamAV disponible en `CLAMAV_HOST` y `CLAMAV_PORT`.
+
+## Variables de entorno
+
+### Backend
+
+| Variable | Descripción |
+| --- | --- |
+| `DJANGO_SECRET_KEY` | Clave criptográfica privada de Django |
+| `DJANGO_DEBUG` | Habilita el modo debug; debe ser `false` en producción |
+| `DJANGO_ALLOWED_HOSTS` | Hosts o dominios autorizados |
+| `DATABASE_URL` | Conexión PostgreSQL o SQLite |
+| `OIDC_USERINFO_URL` | Endpoint usado por Django para validar el access token |
+| `FRONTEND_ORIGINS` | Orígenes CORS autorizados |
+| `CSRF_TRUSTED_ORIGINS` | Orígenes confiables para CSRF |
+| `TRUST_PROXY_SSL_HEADER` | Confía en `X-Forwarded-Proto` cuando existe un proxy TLS |
+| `REDIS_URL` | Conexión Redis usada por Celery |
+| `CACHE_URL` | Conexión Redis usada por caché |
+| `EMAIL_HOST` | Servidor SMTP |
+| `EMAIL_PORT` | Puerto SMTP |
+| `EMAIL_HOST_USER` | Usuario SMTP |
+| `EMAIL_HOST_PASSWORD` | Contraseña SMTP |
+| `EMAIL_USE_TLS` | Activa STARTTLS |
+| `EMAIL_USE_SSL` | Activa conexión SSL/TLS directa |
+| `DEFAULT_FROM_EMAIL` | Remitente predeterminado |
+| `NOTIFICATION_APP_URL` | URL pública usada en notificaciones |
+| `API_BASE_URL` | Endpoint externo comercial |
+| `API_TOKEN` | Token privado de la API comercial |
+| `TRANSLATION_PROVIDER_URL` | Endpoint del proveedor de traducción |
+| `TRANSLATION_MODEL` | Modelo utilizado para traducción |
+| `CLAMAV_HOST` | Host del servicio ClamAV |
+| `CLAMAV_PORT` | Puerto de ClamAV |
+| `CLAMAV_TIMEOUT_SECONDS` | Tiempo máximo de análisis |
+| `MAX_FILE_UPLOAD_SIZE_MB` | Tamaño máximo permitido por archivo |
+
+`SHALOM_BILADI_API_BASE_URL` y `SHALOM_BILADI_API_TOKEN` también son aceptadas por compatibilidad.
+
+### Frontend
+
+Crear `frontend/config.php` fuera de control de versiones, con valores similares a:
 
 ```php
+<?php
+
 return [
     'api_base' => '/api',
-    'api_origin' => 'https://ejemplo.ngrok-free.app',
+    'api_origin' => 'https://api.gestion.shalombiladi.com',
     'auth_url' => 'https://auth.shalombiladi.com',
     'app_url' => 'https://gestion.shalombiladi.com',
     'session_name' => 'GESDOCSESSID',
     'oidc_issuer' => 'https://auth.shalombiladi.com',
-    'oidc_client_id' => 'EL_CLIENT_ID_REGISTRADO',
-    'oidc_client_secret' => 'EL_SECRETO_PRIVADO',
+    'oidc_client_id' => 'CLIENT_ID_REGISTRADO',
+    'oidc_client_secret' => 'SECRETO_PRIVADO',
     'oidc_redirect_uri' => 'https://gestion.shalombiladi.com/oidc-callback.php',
 ];
 ```
 
-El archivo `config.php` está ignorado por Git y bloqueado para descargas directas. Hostinger debe tener PHP 8.2+, cURL y `mod_rewrite`. Verifica primero `https://gestion.shalombiladi.com/api/csrf/` (JSON/HTTP 200); sin login, `/api/me/` devuelve `401` y GesDoc inicia OIDC.
+`frontend/config.php` está excluido por `.gitignore`. Nunca debe incluirse en el repositorio ni exponerse por JavaScript.
 
-Al actualizar el frontend, sube también `index.php` y los archivos `assets/js/app.js` y `assets/css/app.css`. `index.php` añade la fecha de modificación a las URLs de los assets y evita cachear el shell; si Cloudflare o el hosting conserva el HTML anterior, purga la caché de `gestion.shalombiladi.com` y recarga el sitio con Ctrl+F5. Comprueba en el HTML que `app.js` tenga `?v=` antes de verificar cambios del menú.
+## API REST
 
-Después de completar un login OIDC, `https://gestion.shalombiladi.com/oidc-identity.php` devuelve solo el `sub` de la sesión GesDoc activa (sin access token) y usa `Cache-Control: no-store`. Ese es el valor estable que debe pasarse como `--external-id` al aprovisionar la cuenta; no uses el correo como identificador. El callback también guarda el `sub` únicamente en la sesión PHP del usuario.
+Todos los endpoints usan autenticación OIDC y JSON como representación principal.
 
-En el PC, aprovisiona el mismo `sub` devuelto por UserInfo y el rol:
+| Recurso | Ruta base |
+| --- | --- |
+| Identidad | `/api/me/` |
+| Dashboard | `/api/dashboard/` |
+| CSRF | `/api/csrf/` |
+| Empresas | `/api/empresas/` |
+| Empleados | `/api/empleados/` |
+| Contratos | `/api/contratos/` |
+| Documentos de empleado | `/api/documentos-empleado/` |
+| Documentos corporativos | `/api/documentos-empresa/` |
+| Planillas | `/api/planillas/` |
+| Entregas de dotación | `/api/dotacion/entregas/` |
+| Solicitudes de dotación | `/api/dotacion/solicitudes/` |
+| Notificaciones | `/api/notificaciones/` |
+| Usuarios GesDoc | `/api/usuarios/` |
+| Auditoría | `/api/actividad/` |
+| Vacantes comerciales | `/api/comercial/jobs/` |
+| Proyectos comerciales | `/api/comercial/projects/` |
+| Cotizaciones | `/api/comercial/quotes/` |
+| Postulaciones | `/api/comercial/applications/` |
+| Auditoría comercial | `/api/comercial/audit/` |
+
+Ejemplo de consulta autenticada:
 
 ```powershell
-docker compose exec backend python manage.py provision_sso_user --username ana --external-id SUB_DE_USERINFO --rol COLABORADOR --empleado-id 1 --email ana@ejemplo.com
+curl.exe -i http://127.0.0.1:8000/api/me/ `
+  -H "Authorization: Bearer ACCESS_TOKEN"
+```
+
+Sin token válido, la API responde `401`. Las operaciones no autorizadas responden `403` y los recursos ajenos al colaborador pueden responder `404`.
+
+## Aprovisionamiento de usuarios
+
+Las cuentas GesDoc se vinculan al identificador estable `sub` entregado por el proveedor OIDC. El correo electrónico no reemplaza este identificador.
+
+Ejemplo:
+
+```powershell
+docker compose exec backend python manage.py provision_sso_user `
+  --username ana `
+  --external-id SUB_DE_USERINFO `
+  --rol COLABORADOR `
+  --empleado-id 1 `
+  --email ana@ejemplo.com
+```
+
+Roles admitidos:
+
+- `ADMIN`
+- `RRHH`
+- `COLABORADOR`
+
+## Seguridad
+
+- Sin login local con contraseña: la autenticación depende de OIDC.
+- Validación de `state`, issuer, audiencia, expiración, nonce y firma.
+- PKCE con método `S256`.
+- Sesiones PHP `HttpOnly`, seguras en HTTPS y `SameSite=Lax`.
+- Token OIDC nunca expuesto al JavaScript.
+- Protección CORS y CSRF en mutaciones.
+- Acceso privado a archivos mediante endpoints autorizados.
+- Cabeceras `X-Content-Type-Options: nosniff` y `Cache-Control: private, no-store`.
+- Validación de extensión y firma de contenido.
+- Escaneo antivirus antes de conservar archivos.
+- ClamAV aislado dentro de la red Docker.
+- Credenciales SMTP, SSO y APIs externas fuera del frontend y de Git.
+
+## Pruebas
+
+Ejecutar las pruebas del backend dentro de Docker:
+
+```powershell
+docker compose exec backend python manage.py test
+```
+
+O desde el entorno virtual local:
+
+```powershell
+cd backend
+python manage.py test
+```
+
+Las comprobaciones incluyen autenticación, permisos, notificaciones, seguridad de archivos y integraciones comerciales.
+
+## Despliegue
+
+### Frontend
+
+1. Crear `frontend/config.php` en el hosting con las credenciales privadas del cliente OIDC.
+2. Subir el contenido de `frontend/`, excepto archivos locales y `vendor/` si Composer se ejecuta en el servidor.
+3. Ejecutar Composer con optimización de autoload.
+4. Confirmar PHP 8.2+, cURL y `mod_rewrite`.
+5. Configurar HTTPS y registrar el callback OIDC exacto.
+6. Configurar `upload_max_filesize` y `post_max_size` para aceptar el límite de GesDoc.
+
+### Backend
+
+1. Configurar PostgreSQL y Redis persistentes.
+2. Definir `DJANGO_SECRET_KEY` mediante una cadena aleatoria.
+3. Configurar `DJANGO_DEBUG=false`.
+4. Definir hosts, orígenes CORS y orígenes CSRF.
+5. Ejecutar migraciones.
+6. Iniciar Django detrás de HTTPS.
+7. Iniciar el worker y Beat de Celery.
+8. Habilitar ClamAV y configurar su red privada.
+9. Configurar SMTP si se requieren correos.
+
+Ejemplo de migraciones:
+
+```powershell
+docker compose exec backend python manage.py migrate
+docker compose exec backend python manage.py collectstatic --noinput
+```
+
+No publiques el backend directamente desde el directorio de archivos ni sirvas `MEDIA_ROOT` como contenido público. Los archivos deben descargarse mediante rutas autorizadas.
+
+## Mantenimiento
+
+### Celery Beat
+
+- Genera alertas de vencimiento todos los días a las 7:00 a. m., hora de Bogotá.
+- Revisa correos pendientes cada cinco minutos cuando SMTP está configurado.
+- Evita duplicar alertas mediante claves de evento únicas.
+
+### Archivos
+
+El nombre generado usa el tipo de archivo, nombre o identificación, fecha e identificador interno. Los archivos existentes no se renombran automáticamente.
+
+Formatos admitidos:
+
+- PDF
+- JPG/JPEG
+- PNG
+- DOCX
+- XLSX
+
+### Solución de problemas
+
+| Síntoma | Comprobación |
+| --- | --- |
+| `401` sin iniciar sesión | Validar el callback, el token y `OIDC_USERINFO_URL` |
+| `403` en una mutación | Revisar `Origin`, CSRF y permisos del usuario |
+| Archivos rechazados | Revisar tamaño, formato, ClamAV y variables de entorno |
+| API no accesible | Revisar el contenedor, el puerto 8000 y `DJANGO_ALLOWED_HOSTS` |
+| Portal no carga cambios | Confirmar la versión `?v=` de los assets y limpiar caché |
+| Correos no enviados | Revisar SMTP, remitente y los logs de Celery |
+| Traducciones no disponibles | Revisar Ollama, el modelo y `TRANSLATION_PROVIDER_URL` |
+
+Consultar logs:
+
+```powershell
 docker compose logs -f backend
+docker compose logs -f worker
+docker compose logs -f beat
+docker compose logs -f clamav
 ```
-
-Para detener el entorno local: `docker compose down`. PostgreSQL persiste en `gesdoc-postgres`. El worker y Celery Beat se inician con Compose: Beat crea las alertas diariamente a las 7:00 a. m. y procesa correos pendientes cada cinco minutos. Configura SMTP antes de esperar entregas por correo. El túnel con Django `runserver` es solo para pruebas temporales, no para producción.
-
-### Desarrollo sin Docker
-
-1. Crea PostgreSQL y una base/usuario GesDoc, copia `backend\.env.example` a `backend\.env` y ajusta `DATABASE_URL`.
-2. Desde `backend`:
-
-```powershell
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-py -m pip install -r requirements.txt
-py manage.py makemigrations
-py manage.py migrate
-py manage.py runserver
-```
-
-3. En otra terminal, sirve PHP y el proxy local:
-
-```powershell
-$env:GESDOC_API_ORIGIN = 'http://localhost:8000'
-php -S localhost:8081 -t frontend frontend/router.php
-```
-
-Las cargas locales requieren un daemon ClamAV en `127.0.0.1:3310`; configura `CLAMAV_HOST`, `CLAMAV_PORT` y `CLAMAV_TIMEOUT_SECONDS` en `backend/.env`. Con Docker Compose, el servicio ClamAV se inicia junto con la API. Reserva aproximadamente 4 GB de RAM para Docker Desktop, según la recomendación de ClamAV. El límite de 20 MB también requiere `upload_max_filesize` de al menos 21 MB y `post_max_size` de al menos 24 MB en PHP; esos valores están configurados para el contenedor frontend y deben ajustarse en el panel PHP de Hostinger si sus límites actuales son menores.
-
-Para una prueba de login OIDC, usa el callback HTTPS registrado; el servidor PHP integrado de localhost no puede completar ese callback si la URI de retorno registrada es Hostinger.
-
-## Comprobación por rol
-
-Con Auth y `OIDC_USERINFO_URL` activos y un usuario aprovisionado para el `sub` de UserInfo:
-
-```powershell
-curl.exe -i http://localhost:8000/api/me/ -H "Authorization: Bearer ACCESS_TOKEN_DE_PRUEBA"
-curl.exe -i http://localhost:8000/api/empleados/ -H "Authorization: Bearer ACCESS_TOKEN_DE_PRUEBA"
-curl.exe -i http://localhost:8000/api/documentos-empresa/ -H "Authorization: Bearer ACCESS_TOKEN_DE_PRUEBA"
-```
-
-Sin Bearer token se espera `401`. Un colaborador debe recibir su propio perfil/listados, `403` al intentar crear/editar recursos administrativos y `404` al solicitar por ID el recurso de otro empleado. `/api/empresas/`, `/api/documentos-empresa/`, `/api/dashboard/` y `/api/actividad/` están reservados a ADMIN/RRHH o ADMIN según el recurso. Para mutaciones desde el portal, PHP verifica `Origin` y el token CSRF de su sesión.
-#   G e s D o c - S h a l o m - B i l a d i  
- 
